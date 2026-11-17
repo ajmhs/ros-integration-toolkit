@@ -9,27 +9,6 @@ rosEmptyFiller = {
     'eType': 'uint8', 'eRef': 77, 'eSize': '', 'eName': 'structure_needs_at_least_one_member', 'eDefault': ''
 }
 
-idlroskeywords = [
-    'abstract', 'any', 'alias', 'attribute', 'bitfield', 'bitmask', 'bitset', 'boolean',
-    'case', 'char', 'component', 'connector', 'const', 'consumes', 'context', 'custom', 
-    'default', 'double', 'exception', 'emits', 'enum', 'eventtype', 'factory', 'FALSE', 
-    'finder', 'fixed', 'float', 'getraises', 'home', 'import', 'in', 'inout', 
-    'interface', 'local', 'long', 'manages', 'map', 'mirrorport', 'module', 'multiple', 
-    'native', 'Object', 'octet', 'oneway', 'out', 'primarykey', 'private', 'port', 
-    'porttype', 'provides', 'public', 'publishes', 'raises', 'readonly', 'setraises', 'sequence', 
-    'short', 'string', 'struct', 'supports', 'switch', 'TRUE', 'truncatable', 'typedef', 
-    'typeid', 'typename', 'typeprefix', 'unsigned', 'union', 'uses', 'ValueBase', 'valuetype', 
-    'void', 'wchar', 'wstring', 'bool', 'byte', 'int8', 'uint8', 'int16', 
-    'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float32', 'float64'
-]
-
-# returns 1--100 if reserved or ROS primitive type, or -1 if a custom typename
-def checkTypeId(typeName):
-    for t in typeName.split(' '):
-        if t in idlroskeywords:
-            return str(idlroskeywords.index(t))
-    return '-1'
-
 # this is a placeholder ATM ------------------------------
 # IDL type table
 idlTypeLookupTable = { 

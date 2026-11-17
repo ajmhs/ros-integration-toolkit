@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.3.2)
+cmake_minimum_required(VERSION 3.5)
 project (cros2_genapp)
 
 if(DEFINED ENV{NDDSHOME})
@@ -8,7 +8,7 @@ else()
 endif()
 
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/resources/cmake)
-find_package(RTIConnextDDS EXACT "6" REQUIRED)
+find_package(RTIConnextDDS "6.1.2" REQUIRED)
 
 # - Point to the source dirs and files ----------
 include_directories(

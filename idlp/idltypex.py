@@ -7,6 +7,8 @@
 #
 # idltypex.py -- export IDL data type info from database record list
 import json
+import os
+import tempfile
 from pathlib import Path
 
 # export (print) a single IDL file of the passed-in type collection
@@ -224,16 +226,18 @@ def export_idl_type_file(trec, typeFileName, typeNameList=[], ddsNamespace=True)
     # write IDL to file
     if not typeFileName.endswith('.idl'):
         typeFileName = typeFileName + '.idl'
-    f = open(typeFileName, "w")
-    for line in idlTypeFile:
-        try:
-            f.write(line + '\n')
-        except Exception:
-            pass
-    f.close()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=Path(typeFileName).parent,
+                prefix='.idl-', suffix='.tmp', delete=False) as f:
+            temporary = Path(f.name)
+            for line in idlTypeFile:
+                f.write(line + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, typeFileName)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
     return str(typeFileName)
-
-  
-# return a list containing the IDL of the passed-in type collection
-def type_to_string_list(trec, ddsNamespace=True):
-    return export_idl_type(trec, ddsNamespace)

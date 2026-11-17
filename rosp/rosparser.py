@@ -41,14 +41,9 @@ def scan_paths_for_datatype_files(paths, types, tags, stripComments, dbname):
                             ros_in = f.read()
                             rosparser_.extract(ros_in, filepath, tags, mydb)
         
-                    # IDL file (later)
+                    # IDL files are counted but not parsed.
                     if thisfile.endswith('.idl'):
                         idlfilecount += 1
-                        # open the file, read contents
-                        #print("IDL: {} : {}".format(root, thisfile))
-                        #with open('{}/{}'.format(root, thisfile), "r", encoding="utf8" ) as f:
-                            #idl_in = f.read()
-                            #idlparser_.extract(idl_in, filepath, mydb)
         
     mydb.database_commit()
     print("ScanTotal: {} ros files, {} IDL files".format(rosfilecount, idlfilecount))
@@ -81,16 +76,16 @@ class ROSParser():
         from re import compile, UNICODE, MULTILINE
         flags = UNICODE | MULTILINE
 
-        pattern = compile('\[[ \n]+', flags)
+        pattern = compile(r'\[[ \n]+', flags)
         data = pattern.sub('[', data)
 
-        pattern = compile('[ \n]+\]', flags)
+        pattern = compile(r'[ \n]+\]', flags)
         data = pattern.sub(']', data)
 
-        pattern = compile('\<[ \n]+', flags)
+        pattern = compile(r'\<[ \n]+', flags)
         data = pattern.sub('<', data)
 
-        pattern = compile('[ \n]+\>', flags)
+        pattern = compile(r'[ \n]+\>', flags)
         data = pattern.sub('>', data)
         return data
 
@@ -221,6 +216,9 @@ class ROSParser():
                     comment_idx = line.find('#')
                     comment_text = line[comment_idx+1:].strip()
                     line = line[:comment_idx]
+
+                if not line.strip():
+                    continue
                 
                 # Store comment if present
                 if comment_text:
@@ -238,7 +236,6 @@ class ROSParser():
                 # type names are either 'primitive', or they ref another via typePath/typeName or just typeName
                 line_members['typeName'] = line[0:endIdx]
                 
-                # if idltypes.checkTypeId(line_members['typeName']) == '-1':
                 if idltypes.typeNameToTypeNumber(line_members['typeName'], 'ros') == -1:
                     if '/' in line_members['typeName']:
                         pathAndName = line_members['typeName'].split('/')

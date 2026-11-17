@@ -7,17 +7,21 @@
 #
 import os, platform
 import json
+import collections
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 from tkinter import filedialog as fd
 from tkinter import scrolledtext
+from tkinter import messagebox
 from sqldb import sql3db, hashutil
 from idlp import idltypex
-from xmlp import xmltypex
+from xmlp import xmltypex, configtemplates
 from rosp import rosparser
-from cxxp import cxxcodex
 from cfgx import cfgsettings
 from pathlib import Path
+import rtiddsgen
 
 class TypeRepoUI(tk.Tk):
 	def __init__(self):
@@ -43,6 +47,15 @@ class TypeRepoUI(tk.Tk):
 		self.typeTreeSortReverse = False	# toggle to sort normal/reverse order
 		self.dbFileName = ''				# name of database file to open
 		self.dbFileNames = []				# list of database files opened
+		self.generatorTargets = {}
+		self.generatorParameterKey = 'rtiddsgenParameters'
+		self.generatorRunning = False
+		self.generatorManualHome = None
+		self.generatorHome = None
+		self.generatorOutput = collections.deque(maxlen=256)
+		self.generatorOutputLock = threading.Lock()
+		self.generatorResults = queue.SimpleQueue()
+		self.protocol("WM_DELETE_WINDOW", self.closeToolkit)
 
 		# images
 		self.box_checked = tk.PhotoImage('checked', file='./images/checked1.gif')
@@ -50,7 +63,7 @@ class TypeRepoUI(tk.Tk):
 
 		# build and init the elements
 		self.title("Integration Toolkit")
-		self.geometry('{}x{}'.format(1200, 450))
+		self.geometry('{}x{}'.format(1200, 650))
 
 		# add a menu bar
 		self.m = tk.Menu(self)
@@ -127,15 +140,15 @@ class TypeRepoUI(tk.Tk):
 		self.queryKeyWordLabel = ttk.Label(self.tabQuery, text='tag: ')
 		# entry boxes
 		self.nameQueryVar = tk.StringVar()
-		self.nameQueryVar.trace("w", lambda name, index, mode, nameQueryVar=self.nameQueryVar: self.searchNameCallback('name', self.nameQueryVar))
+		self.nameQueryVar.trace_add("write", lambda name, index, mode, nameQueryVar=self.nameQueryVar: self.searchNameCallback('name', self.nameQueryVar))
 		self.queryIncName = ttk.Entry(self.tabQuery, textvariable=self.nameQueryVar)
 
 		self.pathQueryVar = tk.StringVar()
-		self.pathQueryVar.trace("w", lambda name, index, mode, pathQueryVar=self.pathQueryVar: self.searchNameCallback('path', self.pathQueryVar))
+		self.pathQueryVar.trace_add("write", lambda name, index, mode, pathQueryVar=self.pathQueryVar: self.searchNameCallback('path', self.pathQueryVar))
 		self.queryIncPath = ttk.Entry(self.tabQuery, textvariable=self.pathQueryVar)
 
 		self.keysQueryVar = tk.StringVar()
-		self.keysQueryVar.trace("w", lambda name, index, mode, keysQueryVar=self.keysQueryVar: self.searchNameCallback('keys', self.keysQueryVar))
+		self.keysQueryVar.trace_add("write", lambda name, index, mode, keysQueryVar=self.keysQueryVar: self.searchNameCallback('keys', self.keysQueryVar))
 		self.queryIncKeys = ttk.Entry(self.tabQuery, textvariable=self.keysQueryVar)
 
 		# Right side: Export
@@ -146,7 +159,6 @@ class TypeRepoUI(tk.Tk):
 		# dictionary of export type labels and args
 		self.exportArgLabels = {
 			'idl': 'IDL Types File', 
-			'idlcmake': 'Connext Pro C++11 Application', 
 			'xml': 'XML Types File (Admin Console)', 
 			'connector': 'Connector Python Application', 
 			'routsvc': 'Routing Service Config File', 
@@ -179,6 +191,30 @@ class TypeRepoUI(tk.Tk):
 
 		self.buttonExpTypeInfo = ttk.Button(self.tabQuery, text='Create file', command=lambda: self.event_generate("<<ExportTypeFile>>"))
 
+		self.connextFrame = ttk.LabelFrame(self.tabQuery, text='RTI Connext installation')
+		self.connextStatus = tk.StringVar()
+		ttk.Label(self.connextFrame, textvariable=self.connextStatus, wraplength=480).grid(row=0, column=0, columnspan=2, sticky=tk.W)
+		self.connextBrowse = ttk.Button(self.connextFrame, text='Choose installation...', command=self.chooseConnextInstallation)
+		self.connextBrowse.grid(row=1, column=0, sticky=tk.W)
+		self.connextRefresh = ttk.Button(self.connextFrame, text='Refresh', command=self.refreshConnextInstallations)
+		self.connextRefresh.grid(row=1, column=1, sticky=tk.W)
+		self.xmlTemplateFrame = ttk.LabelFrame(self.tabQuery, text='XML configuration templates')
+		self.xmlTemplateDirectory = tk.StringVar(value=self.MyConfig.cfgVal['xmlTemplateDirectory'] or str(configtemplates.TEMPLATE_DIRECTORY))
+		ttk.Label(self.xmlTemplateFrame, textvariable=self.xmlTemplateDirectory, wraplength=250).grid(row=0, column=0, columnspan=2, sticky=tk.W)
+		ttk.Button(self.xmlTemplateFrame, text='Choose directory...', command=self.chooseXmlTemplateDirectory).grid(row=1, column=0, sticky=tk.W)
+		ttk.Button(self.xmlTemplateFrame, text='Use bundled', command=lambda: self.setXmlTemplateDirectory('')).grid(row=1, column=1, sticky=tk.W)
+		self.xmlValidationStatus = tk.StringVar(value='Schema validation status is reported after export.')
+		ttk.Label(self.xmlTemplateFrame, textvariable=self.xmlValidationStatus, wraplength=250).grid(row=2, column=0, columnspan=2, sticky=tk.W)
+		self.generatorFrame = ttk.LabelFrame(self.tabQuery, text='RTIDDSGen parameters')
+		self.generatorTargetText = tk.StringVar()
+		ttk.Label(self.generatorFrame, textvariable=self.generatorTargetText).grid(row=0, column=0, columnspan=2, sticky=tk.W)
+		self.generatorParameters = tk.StringVar(value=self.MyConfig.cfgVal['rtiddsgenParameters'])
+		self.generatorEntry = ttk.Entry(self.generatorFrame, textvariable=self.generatorParameters, width=58)
+		self.generatorEntry.grid(row=1, column=0, columnspan=2, sticky=(tk.W, tk.E))
+		self.generatorEntry.bind('<FocusOut>', self.saveGeneratorSettings)
+		ttk.Button(self.generatorFrame, text='Reset to defaults', command=self.resetGeneratorParameters).grid(row=2, column=0, sticky=tk.W)
+		ttk.Label(self.generatorFrame, text='Native OS quoting; exactly one -d inside the architecture directory.', wraplength=480).grid(row=3, column=0, columnspan=2, sticky=tk.W)
+
 		# Edit tab
 		self.editTabLabel = ttk.Label(self.tabEdit, text='Edit the TAGS for the selected types')
 		self.currentTagsLabel = ttk.Label(self.tabEdit, text='Current Tags:')
@@ -201,8 +237,6 @@ class TypeRepoUI(tk.Tk):
 		#self.setSequenceSize = ttk.Entry(self.tabSettings)
 		#self.setSequenceSizeLabel = ttk.Label(self.tabSettings, text='Max length of Sequences')
 		#self.setIdlVer4 = tk.StringVar()
-		#self.settingsIdlVer4 = ttk.Radiobutton(self.tabSettings, text="Basic types as IDLv4 ('int32')", variable=self.setIdlVer4, value=0, command=self.SettingsIdlVerCallback)
-		#self.settingsIdlPreV4 = ttk.Radiobutton(self.tabSettings, text="Basic types as Pre-v4 ('long')", variable=self.setIdlVer4, value=1, command=self.SettingsIdlVerCallback)
 		#self.setIdlVer4.set('0')
 		#self.setUnderscoreVar.set('1')
 		#self.setDdsPathVar.set('1')
@@ -249,6 +283,9 @@ class TypeRepoUI(tk.Tk):
 		self.exportFileNameLabel.grid(column=3, row=6, sticky=(tk.E, tk.W))
 		self.exportFileName.grid(column=4, row=6, sticky=(tk.E, tk.W))
 		self.buttonExpTypeInfo.grid(column=4, row=0, sticky=tk.E, ipady=10, ipadx=10)
+		self.connextFrame.grid(column=3, row=7, columnspan=2, sticky=(tk.W, tk.E))
+		self.generatorFrame.grid(column=3, row=8, columnspan=2, sticky=(tk.W, tk.E))
+		self.xmlTemplateFrame.grid(column=0, row=7, rowspan=2, columnspan=2, sticky=(tk.W, tk.N))
 
 		# edit tab layout
 		self.tabEdit.grid_columnconfigure(3, weight=1)
@@ -344,7 +381,7 @@ class TypeRepoUI(tk.Tk):
 		self.bind("<<ComboboxSelected>>", self.comboboxExportTypeChanged)
 		self.bind("<<DDSNSToggled>>", self.exportStripDDSNSToggled)
 
-		self.comboboxExportTypeChanged()	# force update to current selection.
+		self.refreshConnextInstallations()
 		self.setExportFileNameInEntryBox()
 
 		# finally, load the last-loaded database(s) (if allowed)
@@ -366,6 +403,170 @@ class TypeRepoUI(tk.Tk):
 					self.MyConfig.updateFile()
 
 	# ------------------------------------------------------------------------------------
+	def chooseXmlTemplateDirectory(self):
+		if self.generatorRunning:
+			return
+		directory = fd.askdirectory(title='Choose XML configuration templates', initialdir=self.xmlTemplateDirectory.get())
+		if directory:
+			self.setXmlTemplateDirectory(str(Path(directory).resolve()))
+
+	def setXmlTemplateDirectory(self, directory):
+		if self.generatorRunning:
+			return
+		self.MyConfig.cfgVal['xmlTemplateDirectory'] = directory
+		self.xmlTemplateDirectory.set(directory or str(configtemplates.TEMPLATE_DIRECTORY))
+		self.xmlValidationStatus.set('Template directory changed; export to validate.')
+		try:
+			self.MyConfig.updateFile()
+		except OSError as exc:
+			messagebox.showerror('Cannot save XML template directory', str(exc), parent=self)
+
+	def chooseConnextInstallation(self):
+		if self.generatorRunning:
+			return
+		directory = fd.askdirectory(title='Choose RTI Connext installation', initialdir=str(self.generatorHome or Path.home()))
+		if directory:
+			self.generatorManualHome = directory
+			self.MyConfig.cfgVal['connextHome'] = directory
+			try:
+				self.MyConfig.updateFile()
+			except OSError as exc:
+				messagebox.showerror('Cannot save installation', str(exc), parent=self)
+			self.refreshConnextInstallations()
+
+	def refreshConnextInstallations(self):
+		if self.generatorRunning:
+			return
+		previous = self.cboxExportType.get()
+		previousWasGenerator = previous in self.generatorTargets
+		try:
+			installation = rtiddsgen.discover(self.MyConfig.cfgVal['connextHome'], self.generatorManualHome)
+			self.generatorHome = installation.home
+			self.generatorTargets = {
+				'IDL + RTIDDSGen ({})'.format(arch): arch for arch in installation.architectures
+			}
+			if installation.python_available:
+				self.generatorTargets[rtiddsgen.PYTHON_LABEL] = 'universal'
+			self.connextStatus.set(installation.message)
+		except OSError as exc:
+			self.generatorHome = None
+			self.generatorTargets = {}
+			self.connextStatus.set('Cannot read Connext installation: {}'.format(exc))
+			messagebox.showerror('Connext discovery failed', str(exc), parent=self)
+		self.cboxExportType.configure(values=list(self.exportArgLabels.values()) + list(self.generatorTargets))
+		if previousWasGenerator and previous not in self.generatorTargets:
+			self.cboxExportType.set(self.exportArgLabels['idl'])
+			self.connextStatus.set(self.connextStatus.get() + '\nPrevious target unavailable; selected IDL-only export.')
+		self.comboboxExportTypeChanged()
+
+	def saveGeneratorSettings(self, *args):
+		if self.generatorRunning:
+			return
+		self.MyConfig.cfgVal[self.generatorParameterKey] = self.generatorParameters.get()
+		try:
+			self.MyConfig.updateFile()
+		except OSError as exc:
+			messagebox.showerror('Cannot save generator parameters', str(exc), parent=self)
+
+	def resetGeneratorParameters(self):
+		self.generatorParameters.set(rtiddsgen.PYTHON_PARAMETERS if self.generatorParameterKey == 'rtiddsgenPythonParameters' else rtiddsgen.DEFAULT_PARAMETERS)
+		self.saveGeneratorSettings()
+
+	def closeToolkit(self):
+		if self.generatorRunning:
+			messagebox.showinfo('RTIDDSGen running', 'Wait for generation to finish before closing. There is no cancellation or timeout.', parent=self)
+			return
+		self.saveGeneratorSettings()
+		self.destroy()
+
+	def setGeneratorBusy(self, busy):
+		self.generatorRunning = busy
+		if busy:
+			self.generatorControlStates = []
+			pending = [self.top_frame, self.typeTree]
+			while pending:
+				widget = pending.pop()
+				pending.extend(widget.winfo_children())
+				if isinstance(widget, ttk.Widget):
+					self.generatorControlStates.append((widget, widget.state()))
+					widget.state(['disabled'])
+			self.m.entryconfigure('File', state='disabled')
+		else:
+			for widget, state in self.generatorControlStates:
+				widget.state(['!disabled'])
+				widget.state(state)
+			self.m.entryconfigure('File', state='normal')
+
+	def appendGeneratorOutput(self, text):
+		with self.generatorOutputLock:
+			self.generatorOutput.append(text)
+
+	def startGeneratorExport(self, records, useDDSNamespace):
+		try:
+			architecture = self.generatorTargets[self.cboxExportType.get()]
+			job = rtiddsgen.prepare_job(
+				self.generatorHome, architecture, self.generatorParameters.get(),
+				self.exportPathValue.get(), self.exportFileNameValue.get(),
+				python=self.cboxExportType.get() == rtiddsgen.PYTHON_LABEL)
+			warnings = []
+			if job.idl_exists:
+				warnings.append('Replace existing input IDL: {}'.format(job.idl))
+			if job.output_nonempty:
+				warnings.append('Run in nonempty output directory: {}'.format(job.output))
+			details = rtiddsgen.describe_job(job)
+			if warnings:
+				details += '\n\nWARNING:\n' + '\n'.join(warnings)
+			if not messagebox.askyesno('Confirm IDL export and RTIDDSGen execution', details, parent=self):
+				return
+			self.saveGeneratorSettings()
+			self.generatorLogWindow = tk.Toplevel(self)
+			self.generatorLogWindow.title('RTIDDSGen output')
+			self.generatorLog = scrolledtext.ScrolledText(self.generatorLogWindow, width=100, height=28, state='disabled')
+			self.generatorLog.pack(fill=tk.BOTH, expand=True)
+			self.generatorLogWindow.protocol('WM_DELETE_WINDOW', self.generatorLogWindow.withdraw)
+			self.setGeneratorBusy(True)
+			self.statusText.set('Exporting IDL and running RTIDDSGen for {}...'.format(architecture))
+			def execute():
+				result = rtiddsgen.run_job(job, records, useDDSNamespace, self.appendGeneratorOutput)
+				self.generatorResults.put(result)
+			try:
+				threading.Thread(target=execute, daemon=False).start()
+			except RuntimeError:
+				self.setGeneratorBusy(False)
+				raise
+			self.after(100, self.pollGenerator)
+		except (OSError, ValueError, RuntimeError) as exc:
+			self.statusText.set('RTIDDSGen export failed: {}'.format(exc))
+			messagebox.showerror('RTIDDSGen export failed', str(exc), parent=self)
+
+	def pollGenerator(self):
+		try:
+			result = self.generatorResults.get_nowait()
+		except queue.Empty:
+			result = None
+		with self.generatorOutputLock:
+			text = ''.join(self.generatorOutput)
+			self.generatorOutput.clear()
+		if text:
+			self.generatorLog.configure(state='normal')
+			self.generatorLog.insert(tk.END, text)
+			count = self.generatorLog.count('1.0', 'end-1c', 'chars')
+			if count and count[0] > 64000:
+				self.generatorLog.delete('1.0', 'end-64001c')
+			self.generatorLog.see(tk.END)
+			self.generatorLog.configure(state='disabled')
+		if result is None:
+			self.after(100, self.pollGenerator)
+			return
+		self.setGeneratorBusy(False)
+		details = 'Exit code: {}. Log: {}'.format(result.returncode, result.log or 'not created')
+		if result.error or result.returncode != 0:
+			self.statusText.set('RTIDDSGen run incomplete. ' + details)
+			messagebox.showerror('RTIDDSGen run incomplete', (result.error or 'Generation failed; partial files retained.') + '\n' + details, parent=self)
+		else:
+			self.statusText.set('RTIDDSGen completed. ' + details)
+		self.generatorLogWindow.deiconify()
+
 	# count the number of 'checked' boxes in current tree display
 	def getCountOfCheckedTypes(self):
 		checkedCount = 0
@@ -484,10 +685,6 @@ class TypeRepoUI(tk.Tk):
 		# close the database
 		mydb.database_close()
 	
-	# callback for IDL version to export
-	def SettingsIdlVerCallback(self):
-		print("YoYoYo")
-
 	# dialog for selecting a database file to open
 	def launchOpenFileDialog(self, *args):
 		# open the selected db file, read into temporary list
@@ -550,7 +747,14 @@ class TypeRepoUI(tk.Tk):
 
 	# Export dataType/config file --------------------------------------------------------
 	def exportDataTypeFile(self, *args):
+		if self.generatorRunning:
+			self.statusText.set('RTIDDSGen is already running; wait for completion.')
+			return
 		typesToExport = self.getListOfSelectedTypeIds()
+		generatorSelected = self.cboxExportType.get() in self.generatorTargets
+		if generatorSelected and not typesToExport:
+			messagebox.showerror('RTIDDSGen export', 'Select at least one type to export.', parent=self)
+			return
 
 		# test: merge all types into a single collection
 		typeInfoToExport = []
@@ -570,21 +774,40 @@ class TypeRepoUI(tk.Tk):
 					typeInfoToExport.append(typeItem)
 		
 		useDDSNamespace = (not self.exportStripDDSNSVar.get())
+		if generatorSelected:
+			self.startGeneratorExport(typeInfoToExport, useDDSNamespace)
+			return
 
 		fileNameToCreate = os.path.abspath(self.exportPathValue.get() + '/' + self.exportFileNameValue.get())
 		fileNameCreated = ''
+		validationMessages = []
 		if self.cboxExportType.get() == self.exportArgLabels['idl']:
-			fileNameCreated = idltypex.export_idl_type_file(typeInfoToExport, fileNameToCreate, useDDSNamespace)
-		elif self.cboxExportType.get() == self.exportArgLabels['idlcmake']:
-			fileNameCreated = cxxcodex.export_idl_cxx11_app(typeInfoToExport, fileNameToCreate, typesToExport, useDDSNamespace)
+			try:
+				fileNameCreated = idltypex.export_idl_type_file(typeInfoToExport, fileNameToCreate, ddsNamespace=useDDSNamespace)
+			except OSError as exc:
+				self.statusText.set('IDL export failed: {}'.format(exc))
+				messagebox.showerror('IDL export failed', str(exc), parent=self)
+				return
 		elif self.cboxExportType.get() == self.exportArgLabels['xml']:
 			fileNameCreated = xmltypex.export_xml_type_file(typeInfoToExport, fileNameToCreate, ddsNamespace=useDDSNamespace)
-		elif self.cboxExportType.get() == self.exportArgLabels['connector']:
-			fileNameCreated = xmltypex.export_xml_connector_cfg_file(typeInfoToExport, fileNameToCreate, typesToExport, useDDSNamespace)
-		elif self.cboxExportType.get() == self.exportArgLabels['routsvc']:
-			fileNameCreated = xmltypex.export_xml_routsvc_cfg_file(typeInfoToExport, fileNameToCreate, typesToExport, useDDSNamespace)
-		elif self.cboxExportType.get() == self.exportArgLabels['recsvc']:
-			fileNameCreated = xmltypex.export_xml_recsvc_cfg_file(typeInfoToExport, fileNameToCreate, typesToExport, useDDSNamespace)
+		elif self.cboxExportType.get() in (self.exportArgLabels['connector'], self.exportArgLabels['routsvc'], self.exportArgLabels['recsvc']):
+			exporters = {
+				self.exportArgLabels['connector']: xmltypex.export_xml_connector_cfg_file,
+				self.exportArgLabels['routsvc']: xmltypex.export_xml_routsvc_cfg_file,
+				self.exportArgLabels['recsvc']: xmltypex.export_xml_recsvc_cfg_file,
+			}
+			try:
+				fileNameCreated = exporters[self.cboxExportType.get()](
+					typeInfoToExport, fileNameToCreate, typesToExport, useDDSNamespace,
+					templateDirectory=self.MyConfig.cfgVal['xmlTemplateDirectory'],
+					connextHome=self.generatorHome,
+					reportValidation=validationMessages.append)
+			except (OSError, ValueError) as exc:
+				self.statusText.set('XML configuration export failed: {}'.format(exc))
+				self.xmlValidationStatus.set('Export failed; see error details.')
+				messagebox.showerror('XML configuration export failed', str(exc), parent=self)
+				return
+			self.xmlValidationStatus.set('\n'.join(validationMessages))
 		#elif self.cboxExportType.get() == self.exportArgLabels['persistsvc']:
 		#	print('PERSISTSVC')
 		#elif self.cboxExportType.get() == self.exportArgLabels['queuesvc']:
@@ -600,13 +823,41 @@ class TypeRepoUI(tk.Tk):
 
 		# update status pane
 		if len(fileNameCreated) > 0:
-			self.statusText.set('Wrote to file: {}'.format(fileNameCreated))
+			self.statusText.set('Wrote to file: {}'.format(fileNameCreated) + (
+				'; ' + '; '.join(validationMessages) if validationMessages else ''))
 
 	# Output file type combobox has been changed; update the export file name suffix
 	def comboboxExportTypeChanged(self, *args):
-		if self.cboxExportType.get() == self.exportArgLabels['idl']:
-			self.exportFileNameSuffix = '_types.idl' 
-		elif self.cboxExportType.get() == self.exportArgLabels['idlcmake']:
+		if self.generatorRunning:
+			return
+		parameterKey = 'rtiddsgenPythonParameters' if self.cboxExportType.get() == rtiddsgen.PYTHON_LABEL else 'rtiddsgenParameters'
+		if parameterKey != self.generatorParameterKey:
+			self.MyConfig.cfgVal[self.generatorParameterKey] = self.generatorParameters.get()
+			self.generatorParameterKey = parameterKey
+			self.generatorParameters.set(self.MyConfig.cfgVal[parameterKey])
+			self.saveGeneratorSettings()
+		generatorSelected = self.cboxExportType.get() in self.generatorTargets
+		if self.cboxExportType.get() in (self.exportArgLabels['connector'], self.exportArgLabels['routsvc'], self.exportArgLabels['recsvc']):
+			self.xmlTemplateFrame.grid()
+		else:
+			self.xmlTemplateFrame.grid_remove()
+		self.buttonExpTypeInfo.configure(text='Export IDL + Run RTIDDSGen' if generatorSelected else 'Create file')
+		if generatorSelected:
+			self.generatorFrame.grid()
+			architecture = self.generatorTargets[self.cboxExportType.get()]
+			self.generatorTargetText.set('-platform {}   -example {} (read-only)'.format(architecture, architecture))
+			if self.cboxExportType.get() == rtiddsgen.PYTHON_LABEL:
+				self.generatorTargetText.set('-language Python   -platform universal   -example universal (read-only)')
+			try:
+				rtiddsgen.launcher_command(self.generatorHome, [])
+				self.buttonExpTypeInfo.state(['!disabled'])
+			except (OSError, ValueError) as exc:
+				self.buttonExpTypeInfo.state(['disabled'])
+				self.generatorTargetText.set(self.generatorTargetText.get() + '\n' + str(exc))
+		else:
+			self.generatorFrame.grid_remove()
+			self.buttonExpTypeInfo.state(['!disabled'])
+		if self.cboxExportType.get() == self.exportArgLabels['idl'] or generatorSelected:
 			self.exportFileNameSuffix = '_types.idl' 
 		elif self.cboxExportType.get() == self.exportArgLabels['xml']:
 			self.exportFileNameSuffix = '_types.xml' 
@@ -691,6 +942,8 @@ class TypeRepoUI(tk.Tk):
 
 	# handler for mouse clicks in TreeView
 	def on_mouse_click(self, event):
+		if self.generatorRunning:
+			return
 		treeRegion = self.typeTree.identify('region', event.x, event.y)
 		if treeRegion == "heading":
 			colNum = int(self.typeTree.identify_column(event.x).replace('#', '')) - 1
@@ -755,10 +1008,10 @@ class TypeRepoUI(tk.Tk):
 
 			useDDSNamespace = (not self.exportStripDDSNSVar.get())
 
-			if self.cboxExportType.get() == self.exportArgLabels['idl']	or self.cboxExportType.get() == self.exportArgLabels['idlcmake']:
-				typeText = idltypex.type_to_string_list(foundRec, ddsNamespace=useDDSNamespace)
+			if self.cboxExportType.get() == self.exportArgLabels['idl'] or self.cboxExportType.get() in self.generatorTargets:
+				typeText = idltypex.export_idl_type(foundRec, ddsNamespace=useDDSNamespace)
 			else:
-				typeText = xmltypex.type_to_string_list(foundRec, ddsNamespace=useDDSNamespace)
+				typeText = xmltypex.export_xml_type(foundRec, ddsNamespace=useDDSNamespace)
 			self.previewText.delete('0.0', tk.END)
 			self.previewText.insert(tk.END, '\n'.join(typeText))
 

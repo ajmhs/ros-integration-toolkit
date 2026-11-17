@@ -8,6 +8,7 @@
 import os, sys
 import json
 from pathlib import Path
+from rtiddsgen import DEFAULT_PARAMETERS, PYTHON_PARAMETERS
 
 # class for managing settings / config for RTI TypeRepo GUI
 class CfgSettings():
@@ -22,6 +23,10 @@ class CfgSettings():
                 self.cfgVal = json.loads(cfgFileContents.read())
                 cfgFileContents.close()
                 self.cleanUpDbFileList()
+                self.cfgVal.setdefault('connextHome', '')
+                self.cfgVal.setdefault('rtiddsgenParameters', DEFAULT_PARAMETERS)
+                self.cfgVal.setdefault('rtiddsgenPythonParameters', PYTHON_PARAMETERS)
+                self.cfgVal.setdefault('xmlTemplateDirectory', '')
         else:
             # config file does not exist, create one with default values
             self.cfgVal = {
@@ -30,7 +35,11 @@ class CfgSettings():
                 'scanPath': '{}'.format(self.my_cwd),           # path to scan for ROS data types
                 'scanDbStorePath': '{}'.format(self.my_cwd),    # path to store the resulting scan database file
                 'lastLoadedDbFiles': [],                        # list of databases to auto-load (if selected)
-                'reloadLastDbOnStartup': True                   # automatically load database on startup
+                'reloadLastDbOnStartup': True,                  # automatically load database on startup
+                'connextHome': '',
+                'rtiddsgenParameters': DEFAULT_PARAMETERS,
+                'rtiddsgenPythonParameters': PYTHON_PARAMETERS,
+                'xmlTemplateDirectory': ''
             }
             self.updateFile()
 

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="{{SCHEMA_LOCATION}}">
+  <qos_library name="QosLibrary">
+    <qos_profile name="DefaultProfile" base_name="BuiltinQosLibExp::Generic.StrictReliable" is_default_qos="true">
+      <participant_qos>
+        <transport_builtin>
+          <mask>udpv4 | shmem</mask>
+        </transport_builtin>
+      </participant_qos>
+      <datawriter_qos>
+        <property>
+          <value>
+            <element>
+              <name>dds.data_writer.history.memory_manager.fast_pool.pool_buffer_max_size</name>
+              <value>4096</value>
+            </element>
+          </value>
+        </property>
+      </datawriter_qos>
+    </qos_profile>
+  </qos_library>
+{{TYPE_DEFINITIONS}}
+  <domain_library name="MyDomainLibrary">
+    <domain name="MyDomain" domain_id="0">
+<!-- BEGIN TYPES -->
+      <register_type name="{{TYPE_REF}}" type_ref="{{TYPE_REF}}"/>
+      <topic name="rt/topic_{{TYPE_NAME}}" register_type_ref="{{TYPE_REF}}"/>
+<!-- END TYPES -->
+    </domain>
+  </domain_library>
+  <domain_participant_library name="MyParticipantLibrary">
+    <domain_participant name="MyDPart" domain_ref="MyDomainLibrary::MyDomain">
+<!-- BEGIN TYPES -->
+      <publisher name="dds{{TYPE_NAME}}Pub">
+        <data_writer name="dds{{TYPE_NAME}}Writer" topic_ref="rt/topic_{{TYPE_NAME}}" />
+      </publisher>
+<!-- END TYPES -->
+    </domain_participant>
+  </domain_participant_library>
+</dds>

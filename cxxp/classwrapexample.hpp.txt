@@ -36,8 +36,8 @@ private:
     <$%<RosPathAndTypeName>%$> pub_sample;
 
     // misc
-    dds::core::cond::WaitSet waitset_int;       // internal waitset (if no external provided)
-    dds::core::cond::WaitSet *waitset;          // external waitset (for chaining subscribers to a single waitset)
+    dds::core::cond::detail::WaitSet waitset_int;       // internal waitset (if no external provided)
+    dds::core::cond::detail::WaitSet *waitset;          // external waitset (for chaining subscribers to a single waitset)
     int data_rcv_count;
 };
 #endif  // ndef __CROS2_<$%<TypeNameUpperCase>%$>_SUPPORT_HPP__

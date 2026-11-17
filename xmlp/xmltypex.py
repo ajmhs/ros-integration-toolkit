@@ -9,6 +9,7 @@
 import json
 from sqldb import types as idltypes
 from pathlib import Path
+from . import configtemplates
 
 # export (print) a single XML file of the passed-in type collection
 def export_xml_type(trec, ddsNamespace=True):
@@ -186,6 +187,10 @@ def export_xml_type(trec, ddsNamespace=True):
     return xmlout
   
 # file exporters
+def _qualified_msg_type_name(typeName, typePath, ddsNamespace):
+    return '{}::msg::{}{}_'.format(typePath, 'dds_::' if ddsNamespace else '', typeName)
+
+
 # XML data type definitions file -----------------------------------------------------
 def export_xml_type_file(trec, typeFileName, typeNameList=[], ddsNamespace=True):
     # wrap the types in header and footer
@@ -206,206 +211,63 @@ def export_xml_type_file(trec, typeFileName, typeNameList=[], ddsNamespace=True)
 
 
 
+def _render_service_configuration(kind, trec, typeNameList, ddsNamespace,
+                                  templateDirectory, connextHome):
+    if not typeNameList:
+        raise ValueError('Select at least one type for the service configuration')
+    selected = [
+        {'INDEX': index, 'TYPE_NAME': item[1],
+         'TYPE_REF': _qualified_msg_type_name(item[1], item[2], ddsNamespace)}
+        for index, item in enumerate(typeNameList)
+    ]
+    return configtemplates.render_configuration(
+        kind, '\n'.join(export_xml_type(trec, ddsNamespace)), selected,
+        templateDirectory, connextHome,
+    )
+
+
+def _write_service_configuration(typeFileName, rendered, validation, reportValidation):
+    filename = typeFileName if typeFileName.endswith('.xml') else typeFileName + '.xml'
+    Path(filename).write_text(rendered, encoding='utf-8')
+    configtemplates.report_validation(validation, reportValidation)
+    return filename
+
+
 # RTI Connector XML config file ----------------------------------------------------------
-def export_xml_connector_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True):
-    # wrap the types in header and footer
-    connectorFile = []
-    connectorFile.append('<?xml version="1.0" encoding="UTF-8"?>')
-    connectorFile.append('<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
-    connectorFile.append('    xsi:noNamespaceSchemaLocation="http://community.rti.com/schema/6.1.0/rti_dds_topic_types.xsd">')
-    connectorFile.append('  <qos_library name="QosLibrary">')
-    connectorFile.append('    <qos_profile name="DefaultProfile" base_name="BuiltinQosLibExp::Generic.StrictReliable" is_default_qos="true">')
-    connectorFile.append('      <participant_qos>')
-    connectorFile.append('        <transport_builtin>')
-    connectorFile.append('          <mask>UDPV4 | SHMEM</mask>')
-    connectorFile.append('        </transport_builtin>')
-    connectorFile.append('      </participant_qos>')
-    connectorFile.append('      <datawriter_qos>')
-    connectorFile.append('        <property>')
-    connectorFile.append('          <value>')
-    connectorFile.append('            <element>')
-    connectorFile.append('              <name>dds.data_writer.history.memory_manager.fast_pool.pool_buffer_max_size</name>')
-    connectorFile.append('              <value>4096</value>')
-    connectorFile.append('            </element>')
-    connectorFile.append('          </value>')
-    connectorFile.append('        </property>')
-    connectorFile.append('      </datawriter_qos>')
-    connectorFile.append('    </qos_profile>')
-    connectorFile.append('  </qos_library>')
-    # get XML data type info
-    connectorFile.extend(export_xml_type(trec, ddsNamespace))
-    connectorFile.append('  <domain_library name="MyDomainLibrary">')
-    connectorFile.append('    <domain name="MyDomain" domain_id="0">')
-    # register the typenames
-    for tTmp in typeNameList:
-        connectorFile.append('      <register_type name="{}::msg::dds_::{}_" type_ref="{}::msg::dds_::{}_"/>'.format(tTmp[2],tTmp[1],tTmp[2],tTmp[1]))
-        connectorFile.append('      <topic name="rt/topic_{}" register_type_ref="{}::msg::dds_::{}_"/>'.format(tTmp[1], tTmp[2], tTmp[1]))
-    connectorFile.append('    </domain>')
-    connectorFile.append('  </domain_library>')
-    connectorFile.append('  <domain_participant_library name="MyParticipantLibrary">')
-    connectorFile.append('    <domain_participant name="MyDPart" domain_ref="MyDomainLibrary::MyDomain">')
-    # create publishers/dataWriters
-    for tTmp in typeNameList:
-        connectorFile.append('      <publisher name="dds{}Pub">'.format(tTmp[1]))
-        connectorFile.append('        <data_writer name="dds{}Writer" topic_ref="rt/topic_{}" />'.format(tTmp[1], tTmp[1]))
-        connectorFile.append('      </publisher>')
-    # also create subscribers/dataReaders
-    #for tTmp in typeNameList:
-    #    connectorFile.append('      <subscriber name="dds{}Sub">'.format(tTmp[1]))
-    #    connectorFile.append('        <data_reader name="dds{}Reader" topic_ref="rt/topic_{}" />'.format(tTmp[1], tTmp[1]))
-    #    connectorFile.append('      </subscriber>')
-    connectorFile.append('    </domain_participant>')
-    connectorFile.append('  </domain_participant_library>')
-    connectorFile.append('</dds>')
-
-    # write to XML config file
-    if not typeFileName.endswith('.xml'):
-        typeFileName = typeFileName + '.xml'
-    f = open(typeFileName, "w")
-    for line in connectorFile:
-        f.write(line + '\n')
-    f.close()
-
-    # now create a python application example (publish-only)
-    with open('./xmlp/exports/connector_pub.py.txt') as fr:
-        frbuf = fr.readlines()
-    fr.close()
-
-    idx = 0
-    while idx < len(frbuf):
-        # <%$<GroupXMLFileName>$%> = replace with the Connector XML file name
-        if '<%$<GroupXMLFileName>$%>' in frbuf[idx]:
-            frbuf[idx] = frbuf[idx].replace('<%$<GroupXMLFileName>$%>', Path(typeFileName).name)
-
-        # <%$<ListPubWriters>$%> = place to insert pub/writers for each data type.
-        elif '<%$<ListPubWriters>$%>' in frbuf[idx]:
-            frbuf.pop(idx)
-            for typName in typeNameList:
-                # typName[0=idKey, 1=typeName, 2=typePath, 3=dbFileName]
-                frbuf.insert(idx, '    {}_Writer = connector.get_output("dds{}Pub::dds{}Writer")\n'.format(typName[1],typName[1],typName[1]))
-                idx += 1
-
-        # <%$<ListWriteOps>$%> = place to insert write() calls for each datawriter
-        elif '<%$<ListWriteOps>$%>' in frbuf[idx]:
-            frbuf.pop(idx)
-            for typName in typeNameList:
-                frbuf.insert(idx, '        {}_Writer.write()\n'.format(typName[1]))
-                idx += 1
-        idx += 1
-
-    # write the app source code file
-    pyFileName = typeFileName.replace('.xml', '_app.py')
-    fw = open(pyFileName, "w")
-    for line in frbuf:
-        fw.write(line)
-    fw.close
-
-    return typeFileName
-
-# return a list containing the XML of the passed-in type collection
-def type_to_string_list(trec, ddsNamespace=True):
-    return export_xml_type(trec, ddsNamespace)
+def export_xml_connector_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True,
+                                  *, templateDirectory=None, connextHome=None,
+                                  reportValidation=None):
+    rendered, validation = _render_service_configuration(
+        'connector', trec, typeNameList, ddsNamespace, templateDirectory, connextHome)
+    filename = typeFileName if typeFileName.endswith('.xml') else typeFileName + '.xml'
+    source = (configtemplates.TEMPLATE_DIRECTORY / 'connector_pub.py.txt').read_text(encoding='utf-8')
+    writers = '\n'.join(
+        '    {0}_Writer = connector.get_output("dds{0}Pub::dds{0}Writer")'.format(item[1])
+        for item in typeNameList)
+    writes = '\n'.join('        {}_Writer.write()'.format(item[1]) for item in typeNameList)
+    source = source.replace('"/<%$<GroupXMLFileName>$%>"', json.dumps('/' + Path(filename).name))
+    source = source.replace('<%$<ListPubWriters>$%>', writers)
+    source = source.replace('<%$<ListWriteOps>$%>', writes)
+    Path(filename).write_text(rendered, encoding='utf-8')
+    Path(filename).with_name(Path(filename).stem + '_app.py').write_text(source, encoding='utf-8')
+    configtemplates.report_validation(validation, reportValidation)
+    return filename
 
 # RTI Routing Service XML config file ----------------------------------------------------------
-def export_xml_routsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True):
-    # wrap the types in header and footer
-    configFile = []
-    configFile.append('<?xml version="1.0" encoding="UTF-8"?>')
-    configFile.append('<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
-    configFile.append('     xsi:noNamespaceSchemaLocation="http://community.rti.com/schema/6.1.0/rti_routing_service.xsd">')
-    # QoS library
-    configFile.append('  <qos_library name="QosLibrary">')
-    configFile.append('    <qos_profile name="DefaultProfile" base_name="BuiltinQosLibExp::Generic.BestEffort" is_default_qos="true">')
-    configFile.append('      <participant_qos>')
-    configFile.append('        <transport_builtin>')
-    configFile.append('          <mask>UDPV4 | SHMEM</mask>')
-    configFile.append('        </transport_builtin>')
-    configFile.append('      </participant_qos>')
-    configFile.append('    </qos_profile>')
-    configFile.append('  </qos_library>')
-    # data type info 
-    configFile.extend(export_xml_type(trec, ddsNamespace))
-    # routing service
-    configFile.append('  <routing_service name="MyRoutingService">')
-    configFile.append('    <domain_route name="DomainRoute" enabled="true">')
-    configFile.append('      <participant name="1">')
-    configFile.append('        <domain_id>0</domain_id>')
-    configFile.append('      </participant>')
-    configFile.append('      <participant name="2">')
-    configFile.append('        <domain_id>1</domain_id>')
-    configFile.append('      </participant>')
-    # route all types from 1 to 2
-    configFile.append('      <session name="Session" enabled="true">')
-    configFile.append('        <topic_route name="OneToTwo">')
-    configFile.append('          <input participant="1">')
-    for idx, tTmp in enumerate(typeNameList):
-        configFile.append('            <registered_type_name>{}::msg::dds_::{}_</registered_type_name>'.format(tTmp[2], tTmp[1]))
-        configFile.append('            <topic_name>rt/topic_{}</topic_name>'.format(idx))
-    configFile.append('          </input>')
-    configFile.append('          <output>')
-    for idx, tTmp in enumerate(typeNameList):
-        configFile.append('            <registered_type_name>{}::msg::dds_::{}_</registered_type_name>'.format(tTmp[2], tTmp[1]))
-        configFile.append('            <topic_name>rt/topic_{}</topic_name>'.format(idx))
-    configFile.append('          </output>')
-    configFile.append('        </topic_route>')
-    configFile.append('      </session>')
-    configFile.append('    </domain_route>')
-    configFile.append('  </routing_service>')
-    configFile.append('</dds>')
-
-    # write to file
-    if not typeFileName.endswith('.xml'):
-        typeFileName = typeFileName + '.xml'
-    f = open(typeFileName, "w")
-    for line in configFile:
-        f.write(line + '\n')
-    f.close()
-    return typeFileName
+def export_xml_routsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True,
+                                *, templateDirectory=None, connextHome=None,
+                                reportValidation=None):
+    rendered, validation = _render_service_configuration(
+        'routing_service', trec, typeNameList, ddsNamespace, templateDirectory, connextHome)
+    return _write_service_configuration(typeFileName, rendered, validation, reportValidation)
 
 # RTI Recording Service XML config file ----------------------------------------------------------
-def export_xml_recsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True):
-    # wrap the types in header and footer
-    configFile = []
-    configFile.append('<?xml version="1.0" encoding="UTF-8"?>')
-    configFile.append('<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
-    configFile.append('     xsi:noNamespaceSchemaLocation="http://community.rti.com/schema/6.1.0/rti_recording_service.xsd">')
-    # QoS library
-    configFile.append('  <qos_library name="QosLibrary">')
-    configFile.append('    <qos_profile name="DefaultProfile" base_name="BuiltinQosLibExp::Generic.BestEffort" is_default_qos="true">')
-    configFile.append('      <participant_qos>')
-    configFile.append('        <transport_builtin>')
-    configFile.append('          <mask>UDPV4 | SHMEM</mask>')
-    configFile.append('        </transport_builtin>')
-    configFile.append('      </participant_qos>')
-    configFile.append('    </qos_profile>')
-    configFile.append('  </qos_library>')
-    # data type info 
-    configFile.extend(export_xml_type(trec, ddsNamespace))
-    # recording service
-    configFile.append('  <recording_service name="MyRecordingService">')
-    configFile.append('    <domain_participant name="MyRecSvcParticipant">')
-    configFile.append('      <domain_id>0</domain_id>')
-    configFile.append('      <participant_qos base_name="QosLibrary::DefaultProfile"/>')
-    for tTmp in typeNameList:
-        configFile.append('      <registered_type_name>{}::msg::dds_::{}_</registered_type_name>'.format(tTmp[2], tTmp[1]))
-    configFile.append('    </domain_participant>')
-    configFile.append('    <session default_participant_ref="MyRecSvcParticipant">')
-    for idx, tTmp in enumerate(typeNameList):
-        configFile.append('      <topic name="rt/topic_{}">'.format(idx))
-        configFile.append('        <registered_type_name>{}::msg::dds_::{}_</registered_type_name>'.format(tTmp[2], tTmp[1]))
-        configFile.append('      </topic>')
-    configFile.append('    </session>')
-    configFile.append('  </recording_service>')
-    configFile.append('</dds>')
-
-    # write to file
-    if not typeFileName.endswith('.xml'):
-        typeFileName = typeFileName + '.xml'
-    f = open(typeFileName, "w")
-    for line in configFile:
-        f.write(line + '\n')
-    f.close()
-    return typeFileName
+def export_xml_recsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True,
+                               *, templateDirectory=None, connextHome=None,
+                               reportValidation=None):
+    rendered, validation = _render_service_configuration(
+        'recording_service', trec, typeNameList, ddsNamespace, templateDirectory, connextHome)
+    return _write_service_configuration(typeFileName, rendered, validation, reportValidation)
 
 # RTI Web Integration Service XML config file ----------------------------------------------------------
 def export_xml_webintsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace=True):
@@ -430,8 +292,9 @@ def export_xml_webintsvc_cfg_file(trec, typeFileName, typeNameList, ddsNamespace
     configFile.append('  <domain_library name="WebIntSvcDomainLibrary">')
     configFile.append('    <domain name="WebIntDomain" domain_id="0">')
     for idx, tTmp in enumerate(typeNameList):
-        configFile.append('      <register_type name="{}::msg::dds_::{}_" type_ref="{}::msg::dds_::{}_" />'.format(tTmp[2], tTmp[1], tTmp[2], tTmp[1]))
-        configFile.append('      <topic name="topic_{}" register_type_ref="{}::msg::dds_::{}_" />'.format(idx, tTmp[2], tTmp[1]))
+        typeRef = _qualified_msg_type_name(tTmp[1], tTmp[2], ddsNamespace)
+        configFile.append('      <register_type name="{}" type_ref="{}" />'.format(typeRef, typeRef))
+        configFile.append('      <topic name="topic_{}" register_type_ref="{}" />'.format(idx, typeRef))
     configFile.append('    </domain>')
     configFile.append('  </domain_library>')
     # web integration service
@@ -504,8 +367,9 @@ def export_xml_prototyper_cfg_file(trec, typeFileName, typeNameList, ddsNamespac
     configFile.append('  <domain_library name="MyDomainLibrary">')
     configFile.append('    <domain name="MyProtoDomain" domain_id="0">')
     for idx, tTmp in enumerate(typeNameList):
-        configFile.append('      <register_type name="{}::msg::dds_::{}_" kind="dynamicData" type_ref="{}::msg::dds_::{}_" />'.format(tTmp[2], tTmp[1], tTmp[2], tTmp[1]))
-        configFile.append('      <topic name="topic_{}" register_type_ref="{}::msg::dds_::{}_"/>'.format(idx, tTmp[2], tTmp[1]))
+        typeRef = _qualified_msg_type_name(tTmp[1], tTmp[2], ddsNamespace)
+        configFile.append('      <register_type name="{}" kind="dynamicData" type_ref="{}" />'.format(typeRef, typeRef))
+        configFile.append('      <topic name="topic_{}" register_type_ref="{}"/>'.format(idx, typeRef))
     configFile.append('    </domain>')
     configFile.append('  </domain_library>')
     # participant

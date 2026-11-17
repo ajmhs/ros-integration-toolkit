@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xsi:noNamespaceSchemaLocation="{{SCHEMA_LOCATION}}">
+  <qos_library name="QosLibrary">
+    <qos_profile name="DefaultProfile" base_name="BuiltinQosLibExp::Generic.BestEffort" is_default_qos="true">
+      <participant_qos>
+        <transport_builtin>
+          <mask>udpv4 | shmem</mask>
+        </transport_builtin>
+      </participant_qos>
+    </qos_profile>
+  </qos_library>
+{{TYPE_DEFINITIONS}}
+  <routing_service name="MyRoutingService">
+    <domain_route name="DomainRoute" enabled="true">
+      <participant name="1">
+        <domain_id>0</domain_id>
+<!-- BEGIN TYPES -->
+        <register_type name="{{TYPE_REF}}" type_ref="{{TYPE_REF}}"/>
+<!-- END TYPES -->
+      </participant>
+      <participant name="2">
+        <domain_id>1</domain_id>
+<!-- BEGIN TYPES -->
+        <register_type name="{{TYPE_REF}}" type_ref="{{TYPE_REF}}"/>
+<!-- END TYPES -->
+      </participant>
+      <session name="Session" enabled="true">
+<!-- BEGIN TYPES -->
+        <topic_route name="OneToTwo_{{INDEX}}">
+          <input participant="1">
+            <registered_type_name>{{TYPE_REF}}</registered_type_name>
+            <topic_name>rt/topic_{{INDEX}}</topic_name>
+          </input>
+          <output participant="2">
+            <registered_type_name>{{TYPE_REF}}</registered_type_name>
+            <topic_name>rt/topic_{{INDEX}}</topic_name>
+          </output>
+        </topic_route>
+<!-- END TYPES -->
+      </session>
+    </domain_route>
+  </routing_service>
+</dds>

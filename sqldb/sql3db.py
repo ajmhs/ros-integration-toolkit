@@ -15,6 +15,9 @@ class SQL3Util():
         self.dbName = dbName
         self.connection = sqlite3.connect(self.dbName)
         self.cursor = self.connection.cursor()
+        member_columns = {column[1] for column in self.cursor.execute("PRAGMA table_info(typemembers)")}
+        if member_columns and 'comments' not in member_columns:
+            self.cursor.execute("ALTER TABLE typemembers ADD COLUMN comments TEXT DEFAULT ''")
 
     # close the database
     def database_close(self):
@@ -278,15 +281,6 @@ class SQL3Util():
 
     def typemembers_readall(self):
         return self.cursor.execute("SELECT idkey, memberName, typeName, typePath, attributes, idkeyRef, valdefs, flags, notes, comments FROM typemembers").fetchall()
-
-    # this supports the GUI, returning a list of [idkey, name, path, keys, count of members(non-recurs)]
-    def datatypes_treevalues(self):
-        rtnList = []
-        tmpTree = self.cursor.execute("SELECT idkey, typeName, typePath, memberList, tags FROM datatypes").fetchall()
-        for dType in tmpTree:
-            rtnItem = [dType[0], dType[1], dType[2], dType[4], str(len(memberList)).zfill(2)]
-            rtnList.append(rtnItem)
-        return rtnList
 
     # this supports the GUI, returning a dict of idkey: [name, path, keys, count of members(non-recurs), err]
     def datatypes_reftree(self):
