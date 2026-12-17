@@ -258,7 +258,7 @@ class ROSParser():
                     attribDict = {}
                     # search ahead to the first non-(space, 0-9, <, =, [, ]) char
                     endIdx = -1
-                    match = re.search('[^ 0-9<=\[\]]', line[startIdx:])
+                    match = re.search(r'[^ 0-9<=\[\]]', line[startIdx:])
                     if match:
                         endIdx = match.start()
                         endIdx += startIdx
